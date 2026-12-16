@@ -1,0 +1,1001 @@
+{
+  "name": "Automate Badbooth delivery, cleanup, and logging",
+  "description": "Unified local-only automation for badbooth.: sends Gmail emails with attached PNG photostrips and 24-hour local gallery links, logs non-PII events to Google Sheets, cleans up expired local files hourly, and emails workflow failure alerts.",
+  "nodes": [
+    {
+      "id": "a1b2c3d4-1001-4000-8000-000000000001",
+      "name": "Webhook: send-email",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        192
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "badbooth/send-email",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "44d11a91-6986-4929-b4d0-badb007e0001"
+    },
+    {
+      "id": "a1b2c3d4-1002-4000-8000-000000000002",
+      "name": "Validate Email Payload",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        192
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "badbooth-email-res",
+              "name": "result",
+              "value": "={{ (() => {\n  const raw = $(\"Webhook: send-email\").item.json.body ?? $(\"Webhook: send-email\").item.json ?? {};\n  const body = typeof raw === \"object\" && raw !== null ? raw : {};\n  const errors = [];\n  const REQUIRED_SCHEMA = {\n    type: \"object\",\n    properties: {\n      to: { type: \"string\", pattern: \"^\\\\S+@\\\\S+\\\\.\\\\S+$\", description: \"Recipient email address\" },\n      gallery_url: { type: \"string\", pattern: \"^https?://[^/\\\\s\\\"'<>]+/gallery#access=[A-Za-z0-9._-]+$\", description: \"Private signed local gallery URL\" },\n      expires_at: { type: \"string\", minLength: 10, description: \"ISO expiration timestamp\" },\n      expires_at_ms: { type: \"string\", description: \"Unix ms expiration timestamp\" },\n      mode: { type: \"string\", enum: [\"camera\"], description: \"Session mode\" },\n      session_id: { type: \"string\", description: \"Session identifier\" },\n      idempotency_key: { type: \"string\", description: \"Delivery idempotency key\" }\n    },\n    required: [\"to\", \"gallery_url\", \"expires_at\"]\n  };\n  if (typeof body.to !== \"string\" || !/^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$/.test(body.to.trim())) {\n    errors.push({ p: \"to\", m: \"Expected valid recipient email address\", d: \"Recipient email address\" });\n  }\n  if (typeof body.gallery_url !== \"string\" || !/^https?:\\/\\/[^/\\s\"'<>]+\\/gallery#access=[A-Za-z0-9._-]+$/.test(body.gallery_url.trim())) {\n    errors.push({ p: \"gallery_url\", m: \"Expected valid private gallery URL with #access= token\", d: \"Private signed local gallery URL\" });\n  }\n  if (typeof body.expires_at !== \"string\" || body.expires_at.trim().length < 10) {\n    errors.push({ p: \"expires_at\", m: \"Expected ISO expiration timestamp string\", d: \"ISO expiration timestamp\" });\n  }\n  if (\"mode\" in body && body.mode !== undefined && body.mode !== \"\" && body.mode !== \"camera\") {\n    errors.push({ p: \"mode\", m: \"Must be camera\", d: \"Session mode\" });\n  }\n  if (errors.length === 0) {\n    return {\n      valid: true,\n      validationError: null,\n      normalized: {\n        to: body.to.trim().toLowerCase(),\n        gallery_url: body.gallery_url.trim(),\n        expires_at: body.expires_at.trim(),\n        mode: \"camera\",\n        session_id: typeof body.session_id === \"string\" ? body.session_id : \"\",\n        idempotency_key: typeof body.idempotency_key === \"string\" ? body.idempotency_key : \"\"\n      }\n    };\n  }\n  const lines = errors.map(function (e) { return \"• \" + e.p + \": \" + e.m + (e.d ? \" - \" + e.d : \"\"); });\n  const details = {};\n  for (let i = 0; i < errors.length; i++) {\n    if (!(errors[i].p in details)) details[errors[i].p] = errors[i].m;\n  }\n  return {\n    valid: false,\n    validationError: \"Validation failed (\" + errors.length + \" issue\" + (errors.length > 1 ? \"s\" : \"\") + \"):\\n\" + lines.join(\"\\n\"),\n    details: details,\n    requiredSchema: REQUIRED_SCHEMA\n  };\n})() }}",
+              "type": "object"
+            }
+          ]
+        },
+        "options": {
+          "stripBinary": false
+        }
+      }
+    },
+    {
+      "id": "a1b2c3d4-1003-4000-8000-000000000003",
+      "name": "Is Email Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        448,
+        192
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "badbooth-email-valid-check",
+              "leftValue": "={{ $(\"Validate Email Payload\").item.json.result.valid }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": false
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a1b2c3d4-1004-4000-8000-000000000004",
+      "name": "Has PNG Attachment?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        672,
+        96
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "badbooth-has-png-check",
+              "leftValue": "={{ Boolean($(\"Webhook: send-email\").item.binary?.artwork) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": false
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a1b2c3d4-1005-4000-8000-000000000005",
+      "name": "Send Gallery Email (PNG + Link)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        896,
+        0
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "authentication": "oAuth2",
+        "sendTo": "={{ $(\"Validate Email Payload\").item.json.result.normalized.to }}",
+        "subject": "Your badbooth. photostrip is ready",
+        "emailType": "html",
+        "message": "=<div style=\"margin:0;padding:32px 16px;background:#F7F6F2;font-family:Arial,Helvetica,sans-serif;color:#171717;\"><div style=\"max-width:560px;margin:0 auto;background:#FFFFFF;border-radius:14px;overflow:hidden;border:1px solid #DDDBD5;\"><div style=\"background:#171717;padding:32px 24px;text-align:center;\"><h1 style=\"color:#F7F6F2;font-size:32px;font-weight:900;margin:0;letter-spacing:-1.5px;\">badbooth<span style=\"color:#D9FF70;\">.</span></h1><p style=\"color:#DDDBD5;font-size:10px;letter-spacing:2px;text-transform:uppercase;margin:10px 0 0;\">A LITTLE BAD. ALL YOU.</p></div><div style=\"padding:32px 28px;text-align:center;\"><p style=\"font-size:10px;letter-spacing:1.8px;text-transform:uppercase;color:#77746E;margin:0 0 10px;\">LOCAL STUDIO / PNG ATTACHED + 24H LINK</p><h2 style=\"font-size:26px;line-height:1.2;margin:0 0 14px;color:#171717;letter-spacing:-0.8px;\">Four photos. One iconic strip.</h2><p style=\"font-size:14px;color:#524f49;line-height:1.7;margin:0 0 24px;\">Your finished 720 &times; 2400 PNG photostrip is attached to this email so you can save it on any device. You can also open your local private gallery on this studio machine within 24 hours.</p><a href=\"{{ $(\"Validate Email Payload\").item.json.result.normalized.gallery_url }}\" style=\"display:inline-block;background:#D9FF70;color:#171717;padding:14px 26px;border-radius:999px;text-decoration:none;font-size:13px;font-weight:bold;\">Open Local Private Artwork</a><p style=\"font-size:11px;color:#77746E;line-height:1.7;margin:24px 0 0;\">Local link expires: {{ DateTime.fromISO($(\"Validate Email Payload\").item.json.result.normalized.expires_at).toUTC().toFormat(\"dd LLL yyyy HH:mm 'UTC'\") }}.<br/>The attached PNG stays in your inbox; the temporary local link only works while badbooth is running on this computer.</p></div></div></div>",
+        "options": {
+          "appendAttribution": false,
+          "senderName": "badbooth.",
+          "attachmentsUi": {
+            "attachmentsBinary": [
+              {
+                "property": "artwork"
+              }
+            ]
+          }
+        }
+      },
+      "onError": "continueErrorOutput",
+      "webhookId": "44d11a91-6986-4929-b4d0-badb007e0005",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2500
+    },
+    {
+      "id": "a1b2c3d4-1006-4000-8000-000000000006",
+      "name": "Send Gallery Email (Link Only)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        896,
+        192
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "authentication": "oAuth2",
+        "sendTo": "={{ $(\"Validate Email Payload\").item.json.result.normalized.to }}",
+        "subject": "Your badbooth. local gallery link",
+        "emailType": "html",
+        "message": "=<div style=\"margin:0;padding:32px 16px;background:#F7F6F2;font-family:Arial,Helvetica,sans-serif;color:#171717;\"><div style=\"max-width:560px;margin:0 auto;background:#FFFFFF;border-radius:14px;overflow:hidden;border:1px solid #DDDBD5;\"><div style=\"background:#171717;padding:32px 24px;text-align:center;\"><h1 style=\"color:#F7F6F2;font-size:32px;font-weight:900;margin:0;letter-spacing:-1.5px;\">badbooth<span style=\"color:#D9FF70;\">.</span></h1><p style=\"color:#DDDBD5;font-size:10px;letter-spacing:2px;text-transform:uppercase;margin:10px 0 0;\">A LITTLE BAD. ALL YOU.</p></div><div style=\"padding:32px 28px;text-align:center;\"><p style=\"font-size:10px;letter-spacing:1.8px;text-transform:uppercase;color:#77746E;margin:0 0 10px;\">LOCAL STUDIO / 24-HOUR LINK</p><h2 style=\"font-size:26px;line-height:1.2;margin:0 0 14px;color:#171717;letter-spacing:-0.8px;\">Four photos. One iconic strip.</h2><p style=\"font-size:14px;color:#524f49;line-height:1.7;margin:0 0 24px;\">Your finished photobooth artwork is ready. Open the local private gallery link below on your studio computer within 24 hours to download your PNG.</p><a href=\"{{ $(\"Validate Email Payload\").item.json.result.normalized.gallery_url }}\" style=\"display:inline-block;background:#D9FF70;color:#171717;padding:14px 26px;border-radius:999px;text-decoration:none;font-size:13px;font-weight:bold;\">Open Local Private Artwork</a><p style=\"font-size:11px;color:#77746E;line-height:1.7;margin:24px 0 0;\">Expires: {{ DateTime.fromISO($(\"Validate Email Payload\").item.json.result.normalized.expires_at).toUTC().toFormat(\"dd LLL yyyy HH:mm 'UTC'\") }}.<br/>Save a copy before it expires.</p></div></div></div>",
+        "options": {
+          "appendAttribution": false,
+          "senderName": "badbooth."
+        }
+      },
+      "onError": "continueErrorOutput",
+      "webhookId": "44d11a91-6986-4929-b4d0-badb007e0006",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2500
+    },
+    {
+      "id": "a1b2c3d4-1007-4000-8000-000000000007",
+      "name": "Combine Email Result",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        96
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "a1b2c3d4-1008-4000-8000-000000000008",
+      "name": "Respond 200 Email",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1344,
+        96
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"status\": \"sent\", \"provider\": \"gmail\", \"attachment\": Boolean($(\"Webhook: send-email\").item.binary?.artwork), \"message_id\": $(\"Combine Email Result\").item.json.id ?? null, \"thread_id\": $(\"Combine Email Result\").item.json.threadId ?? null, \"idempotency_key\": $(\"Validate Email Payload\").item.json.result.normalized.idempotency_key } }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "a1b2c3d4-1009-4000-8000-000000000009",
+      "name": "Respond 502 Email",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1120,
+        288
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"error\": \"upstream_error\", \"message\": \"Gmail delivery failed. Please try again later.\" } }}",
+        "options": {
+          "responseCode": 502,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "a1b2c3d4-1010-4000-8000-000000000010",
+      "name": "Respond 400 Email",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        672,
+        320
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"error\": \"validation_error\", \"message\": $(\"Validate Email Payload\").item.json.result.validationError, \"details\": $(\"Validate Email Payload\").item.json.result.details, \"request_schema\": $(\"Validate Email Payload\").item.json.result.requiredSchema } }}",
+        "options": {
+          "responseCode": 400,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "a1b2c3d4-2001-4000-8000-000000000011",
+      "name": "Webhook: activity-log",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        704
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "badbooth/activity-log",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "44d11a91-6986-4929-b4d0-badb007e0011"
+    },
+    {
+      "id": "a1b2c3d4-2002-4000-8000-000000000012",
+      "name": "Validate Log Payload",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        704
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "badbooth-log-res",
+              "name": "result",
+              "value": "={{ (() => {\n  const raw = $(\"Webhook: activity-log\").item.json.body ?? $(\"Webhook: activity-log\").item.json ?? {};\n  const body = typeof raw === \"object\" && raw !== null ? raw : {};\n  const errors = [];\n  const ALLOWED_EVENTS = [\"session_created\", \"email_sent\", \"email_failed\", \"cleanup_completed\"];\n  const REQUIRED_SCHEMA = {\n    type: \"object\",\n    properties: {\n      event: { type: \"string\", enum: ALLOWED_EVENTS, description: \"Lifecycle event name\" },\n      status: { type: \"string\", minLength: 1, description: \"Event outcome status\" },\n      mode: { type: \"string\", description: \"Session mode\" },\n      sessionId: { type: \"string\", description: \"Session identifier\" },\n      recipientDomain: { type: \"string\", description: \"Email recipient domain only (no PII)\" },\n      expiresAt: { type: \"string\", description: \"ISO expiration timestamp\" },\n      removed: { type: \"number\", description: \"Removed local file count on cleanup\" },\n      examined: { type: \"number\", description: \"Examined local file count on cleanup\" },\n      timestamp: { type: \"string\", description: \"Event ISO timestamp\" }\n    },\n    required: [\"event\", \"status\"]\n  };\n  if (typeof body.event !== \"string\" || ALLOWED_EVENTS.indexOf(body.event) === -1) {\n    errors.push({ p: \"event\", m: \"Must be one of: \" + ALLOWED_EVENTS.join(\", \"), d: \"Lifecycle event name\" });\n  }\n  if (typeof body.status !== \"string\" || body.status.trim().length < 1) {\n    errors.push({ p: \"status\", m: \"Expected non-empty status string\", d: \"Event outcome status\" });\n  }\n  if (errors.length === 0) {\n    const rawMode = typeof body.mode === \"string\" && body.mode.trim() ? body.mode.trim() : \"local\";\n    return {\n      valid: true,\n      validationError: null,\n      normalized: {\n        timestamp: typeof body.timestamp === \"string\" && body.timestamp ? body.timestamp : $now.toISO(),\n        event: body.event,\n        status: body.status.trim(),\n        mode: rawMode.startsWith(\"badbooth:\") ? rawMode : \"badbooth:\" + rawMode,\n        session_id: typeof body.sessionId === \"string\" ? body.sessionId : (typeof body.session_id === \"string\" ? body.session_id : \"\"),\n        recipient_domain: typeof body.recipientDomain === \"string\" ? body.recipientDomain : (typeof body.recipient_domain === \"string\" ? body.recipient_domain : \"\"),\n        expires_at: typeof body.expiresAt === \"string\" ? body.expiresAt : (typeof body.expires_at === \"string\" ? body.expires_at : \"\"),\n        removed: typeof body.removed === \"number\" ? body.removed : \"\",\n        examined: typeof body.examined === \"number\" ? body.examined : \"\"\n      }\n    };\n  }\n  const lines = errors.map(function (e) { return \"• \" + e.p + \": \" + e.m + (e.d ? \" - \" + e.d : \"\"); });\n  const details = {};\n  for (let i = 0; i < errors.length; i++) {\n    if (!(errors[i].p in details)) details[errors[i].p] = errors[i].m;\n  }\n  return {\n    valid: false,\n    validationError: \"Validation failed (\" + errors.length + \" issue\" + (errors.length > 1 ? \"s\" : \"\") + \"):\\n\" + lines.join(\"\\n\"),\n    details: details,\n    requiredSchema: REQUIRED_SCHEMA\n  };\n})() }}",
+              "type": "object"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a1b2c3d4-2003-4000-8000-000000000013",
+      "name": "Is Log Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        448,
+        704
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "badbooth-log-valid-check",
+              "leftValue": "={{ $(\"Validate Log Payload\").item.json.result.valid }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": false
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a1b2c3d4-2004-4000-8000-000000000014",
+      "name": "Append Activity Row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        672,
+        608
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "authentication": "oAuth2",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "1PmNabyZTsAsen7zGCVrh7T-gHTSuElc9OznCnrMzbAY",
+          "cachedResultName": "Logs",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1PmNabyZTsAsen7zGCVrh7T-gHTSuElc9OznCnrMzbAY/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gid=0",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1PmNabyZTsAsen7zGCVrh7T-gHTSuElc9OznCnrMzbAY/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $(\"Validate Log Payload\").item.json.result.normalized.timestamp }}",
+            "event": "={{ $(\"Validate Log Payload\").item.json.result.normalized.event }}",
+            "status": "={{ $(\"Validate Log Payload\").item.json.result.normalized.status }}",
+            "mode": "={{ $(\"Validate Log Payload\").item.json.result.normalized.mode }}",
+            "session_id": "={{ $(\"Validate Log Payload\").item.json.result.normalized.session_id }}",
+            "recipient_domain": "={{ $(\"Validate Log Payload\").item.json.result.normalized.recipient_domain }}",
+            "expires_at": "={{ $(\"Validate Log Payload\").item.json.result.normalized.expires_at }}",
+            "removed": "={{ $(\"Validate Log Payload\").item.json.result.normalized.removed }}",
+            "examined": "={{ $(\"Validate Log Payload\").item.json.result.normalized.examined }}"
+          },
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "event",
+              "displayName": "event",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "mode",
+              "displayName": "mode",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "session_id",
+              "displayName": "session_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "recipient_domain",
+              "displayName": "recipient_domain",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "expires_at",
+              "displayName": "expires_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "removed",
+              "displayName": "removed",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "examined",
+              "displayName": "examined",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "USER_ENTERED",
+          "useAppend": true
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "a1b2c3d4-2005-4000-8000-000000000015",
+      "name": "Respond 200 Log",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        896,
+        512
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"status\": \"logged\", \"event\": $(\"Validate Log Payload\").item.json.result.normalized.event } }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "a1b2c3d4-2006-4000-8000-000000000016",
+      "name": "Respond 502 Log",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        896,
+        704
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"error\": \"upstream_error\", \"message\": \"Failed to append activity log to Google Sheets.\" } }}",
+        "options": {
+          "responseCode": 502,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "a1b2c3d4-2007-4000-8000-000000000017",
+      "name": "Respond 400 Log",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        672,
+        800
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"error\": \"validation_error\", \"message\": $(\"Validate Log Payload\").item.json.result.validationError, \"details\": $(\"Validate Log Payload\").item.json.result.details, \"request_schema\": $(\"Validate Log Payload\").item.json.result.requiredSchema } }}",
+        "options": {
+          "responseCode": 400,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "a1b2c3d4-3001-4000-8000-000000000018",
+      "name": "Schedule Every Hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        1024
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1,
+              "triggerAtMinute": 10
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a1b2c3d4-3002-4000-8000-000000000019",
+      "name": "Call Local Cleanup",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        224,
+        1024
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "http://host.docker.internal:5173/api/delivery/cleanup",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpTemplatedCustomAuth",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 25000,
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "a1b2c3d4-3003-4000-8000-000000000020",
+      "name": "More Files Remaining?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        448,
+        1024
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "badbooth-more-check",
+              "leftValue": "={{ $(\"Call Local Cleanup\").item.json.more === true }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "rightValue": false
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a1b2c3d4-3004-4000-8000-000000000021",
+      "name": "Notify Cleanup Backlog",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        672,
+        1024
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "authentication": "oAuth2",
+        "sendTo": "technojiwa@gmail.com",
+        "subject": "[badbooth] Local cleanup pagination backlog (more=true)",
+        "emailType": "html",
+        "message": "=<p>Hourly local cleanup returned <strong>more: true</strong> (more than 5,000 files scanned in one run).</p><p><strong>Removed:</strong> {{ $(\"Call Local Cleanup\").item.json.removed ?? 0 }}<br/><strong>Examined:</strong> {{ $(\"Call Local Cleanup\").item.json.examined ?? 0 }}</p>",
+        "options": {
+          "appendAttribution": false,
+          "senderName": "badbooth alerts"
+        }
+      },
+      "webhookId": "44d11a91-6986-4929-b4d0-badb007e0021",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "a1b2c3d4-4001-4000-8000-000000000022",
+      "name": "On Workflow Error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        1248
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "a1b2c3d4-4002-4000-8000-000000000023",
+      "name": "Send Error Alert Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        224,
+        1248
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "authentication": "oAuth2",
+        "sendTo": "technojiwa@gmail.com",
+        "subject": "=[badbooth] Workflow failed at {{ $(\"On Workflow Error\").item.json.execution?.lastNodeExecuted ?? \"Unknown node\" }}",
+        "emailType": "html",
+        "message": "=<div style=\"font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;padding:24px;background:#F7F6F2;color:#171717;\"><div style=\"background:#FFFFFF;border:1px solid #DDDBD5;border-radius:14px;padding:24px;\"><p style=\"font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:#793726;margin:0 0 8px;\">badbooth. Local Alert</p><h2 style=\"margin:0 0 16px;\">Workflow Failure: {{ $(\"On Workflow Error\").item.json.workflow?.name ?? \"badbooth\" }}</h2><p style=\"margin:6px 0;\"><strong>Failed Node:</strong> {{ $(\"On Workflow Error\").item.json.execution?.lastNodeExecuted ?? \"Unknown\" }}</p><p style=\"margin:6px 0;\"><strong>Error:</strong> {{ $(\"On Workflow Error\").item.json.execution?.error?.message ?? \"No message\" }}</p><p style=\"margin:6px 0;\"><strong>Time (UTC):</strong> {{ $(\"On Workflow Error\").item.json.execution?.error?.timestamp ? DateTime.fromMillis($(\"On Workflow Error\").item.json.execution.error.timestamp).toISO() : $now.toISO() }}</p><p style=\"margin:18px 0 6px;\"><a href=\"{{ $(\"On Workflow Error\").item.json.execution?.url ?? \"http://localhost:5678\" }}\" style=\"display:inline-block;background:#171717;color:#FFFFFF;padding:10px 16px;border-radius:999px;text-decoration:none;margin-right:8px;\">Open Failed Execution</a><a href=\"{{ $(\"On Workflow Error\").item.json.execution?.url ? $(\"On Workflow Error\").item.json.execution.url.split(\"/executions/\")[0] : \"http://localhost:5678\" }}\" style=\"display:inline-block;background:#D9FF70;color:#171717;padding:10px 16px;border-radius:999px;text-decoration:none;font-weight:bold;\">Open Workflow</a></p></div></div>",
+        "options": {
+          "appendAttribution": false,
+          "senderName": "badbooth alerts"
+        }
+      },
+      "webhookId": "44d11a91-6986-4929-b4d0-badb007e0023",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "Webhook: send-email": {
+      "main": [
+        [
+          {
+            "node": "Validate Email Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Email Payload": {
+      "main": [
+        [
+          {
+            "node": "Is Email Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Email Valid?": {
+      "main": [
+        [
+          {
+            "node": "Has PNG Attachment?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has PNG Attachment?": {
+      "main": [
+        [
+          {
+            "node": "Send Gallery Email (PNG + Link)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Gallery Email (Link Only)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Gallery Email (PNG + Link)": {
+      "main": [
+        [
+          {
+            "node": "Combine Email Result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 502 Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Gallery Email (Link Only)": {
+      "main": [
+        [
+          {
+            "node": "Combine Email Result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 502 Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Combine Email Result": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook: activity-log": {
+      "main": [
+        [
+          {
+            "node": "Validate Log Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Log Payload": {
+      "main": [
+        [
+          {
+            "node": "Is Log Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Log Valid?": {
+      "main": [
+        [
+          {
+            "node": "Append Activity Row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Activity Row": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Log",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 502 Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Every Hour": {
+      "main": [
+        [
+          {
+            "node": "Call Local Cleanup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Local Cleanup": {
+      "main": [
+        [
+          {
+            "node": "More Files Remaining?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "More Files Remaining?": {
+      "main": [
+        [
+          {
+            "node": "Notify Cleanup Backlog",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "On Workflow Error": {
+      "main": [
+        [
+          {
+            "node": "Send Error Alert Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "timezone": "Asia/Jakarta"
+  },
+  "pinData": {},
+  "meta": {},
+  "nodeGroups": [
+    {
+      "id": "b1000001-0000-4000-8000-000000000001",
+      "name": "Email validation & Gmail delivery",
+      "nodeIds": [
+        "a1b2c3d4-1002-4000-8000-000000000002",
+        "a1b2c3d4-1003-4000-8000-000000000003",
+        "a1b2c3d4-1004-4000-8000-000000000004",
+        "a1b2c3d4-1005-4000-8000-000000000005",
+        "a1b2c3d4-1006-4000-8000-000000000006",
+        "a1b2c3d4-1007-4000-8000-000000000007",
+        "a1b2c3d4-1008-4000-8000-000000000008",
+        "a1b2c3d4-1009-4000-8000-000000000009",
+        "a1b2c3d4-1010-4000-8000-000000000010"
+      ],
+      "description": "Validates payload, attaches PNG strip when present, sends Gmail email, and returns 200/400/502."
+    },
+    {
+      "id": "b1000002-0000-4000-8000-000000000002",
+      "name": "Activity validation & Sheets log",
+      "nodeIds": [
+        "a1b2c3d4-2002-4000-8000-000000000012",
+        "a1b2c3d4-2003-4000-8000-000000000013",
+        "a1b2c3d4-2007-4000-8000-000000000017",
+        "a1b2c3d4-2004-4000-8000-000000000014",
+        "a1b2c3d4-2005-4000-8000-000000000015",
+        "a1b2c3d4-2006-4000-8000-000000000016"
+      ],
+      "description": "Validates non-PII delivery events, appends row to Google Sheets, and returns 200/400/502."
+    },
+    {
+      "id": "b1000003-0000-4000-8000-000000000003",
+      "name": "Hourly expired file cleanup",
+      "nodeIds": [
+        "a1b2c3d4-3002-4000-8000-000000000019",
+        "a1b2c3d4-3003-4000-8000-000000000020",
+        "a1b2c3d4-3004-4000-8000-000000000021"
+      ],
+      "description": "Calls local /api/delivery/cleanup hourly and alerts via Gmail if more=true backlog remains."
+    },
+    {
+      "id": "b1000004-0000-4000-8000-000000000004",
+      "name": "Workflow failure alert",
+      "nodeIds": [
+        "a1b2c3d4-4002-4000-8000-000000000023"
+      ],
+      "description": "Sends Gmail alert with workflow and execution links if an unhandled error occurs."
+    }
+  ],
+  "active": false
+}

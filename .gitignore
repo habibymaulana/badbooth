@@ -2,6 +2,8 @@ node_modules/
 dist/
 .env*
 !.env.example
+!delivery.local.env.example
+.local-delivery/
 .DS_Store
 playwright-report/
 test-results/

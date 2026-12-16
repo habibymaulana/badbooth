@@ -14,8 +14,20 @@ npm run dev
 
 Open the localhost URL printed by Vite. Camera access works on localhost or HTTPS. On a phone, use a deployed HTTPS site; an ordinary LAN HTTP address cannot access the camera.
 
+## Local n8n delivery & automation
+
+`badbooth.` runs locally only alongside local Docker n8n (`http://localhost:5678`). Copy `delivery.local.env.example` to `.env.local` (already gitignored) and configure the workflow in `n8n/badbooth-automation.json` (see `n8n/README.md`):
+
+```sh
+cd /Users/apple/Badbooth
+npm run dev:local
+```
+
+This serves `badbooth.` on `http://127.0.0.1:5173` (binding `0.0.0.0:5173` so Docker n8n can reach `/api/delivery/cleanup` via `http://host.docker.internal:5173`), stores opt-in 24-hour session PNGs locally under `.local-delivery/`, and dispatches Gmail strip attachments + Google Sheets activity logs through n8n.
+
 ```sh
 npm run lint
+npm run test:unit
 npm run build
 npm run preview
 npm test
