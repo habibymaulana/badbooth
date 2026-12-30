@@ -130,9 +130,14 @@ const create = (s) =>
   s.service.create(png, { ip: '127.0.0.1', mode: 'camera', consent: 'yes' });
 const token = (s) => new URL(s.url).hash.slice('#access='.length);
 
-async function call(handler, action, { method = 'POST', headers = {}, body = Buffer.alloc(0) } = {}) {
+async function call(
+  handler,
+  action,
+  { method = 'POST', url = `/${action}`, headers = {}, body = Buffer.alloc(0) } = {},
+) {
   const req = Readable.from([body]);
   req.query = { action };
+  req.url = url;
   req.method = method;
   req.headers = { origin: env.DELIVERY_ORIGIN, ...headers };
   req.socket = { remoteAddress: '127.0.0.1' };
@@ -233,8 +238,12 @@ describe('local private session lifecycle', () => {
     assert.deepEqual(s.emails[0].artwork, png);
     assert.match(s.emails[0].filename, /^badbooth-[0-9a-f]{8}\.png$/);
     assert.deepEqual(
-      s.logs.map((l) => l.event),
-      ['session_created', 'session_created', 'email_sent'],
+      s.logs.map((l) => [l.event, l.mode]),
+      [
+        ['session_created', 'badbooth:camera'],
+        ['session_created', 'badbooth:camera'],
+        ['email_sent', 'badbooth:camera'],
+      ],
     );
     assert.equal(JSON.stringify(s.logs).includes('access='), false);
     assert.equal(JSON.stringify(s.logs).includes('visitor@example.test'), false);
@@ -352,10 +361,80 @@ describe('local adapters and HTTP boundary', () => {
       assert.equal(filePart.type, 'image/png');
       assert.equal(filePart.name, 'badbooth-abc123.png');
 
+      const queries = [];
+      const mockPool = {
+        async query(sql, params) {
+          queries.push({ sql, params });
+          if (sql.includes('GROUP BY event')) {
+            return {
+              rows: [
+                { event: 'session_created', count: 1 },
+                { event: 'email_sent', count: 1 },
+              ],
+            };
+          }
+          if (sql.includes('FROM activity_logs')) {
+            return {
+              rows: [
+                {
+                  id: '1',
+                  timestamp: new Date('2026-11-26T04:14:53.136Z'),
+                  event: 'session_created',
+                  status: 'created',
+                  mode: 'badbooth:camera',
+                  session_id: '398019298b1283634f85d5118d97e9e7',
+                  recipient_domain: null,
+                  expires_at: new Date('2026-11-27T04:14:53.136Z'),
+                  removed: null,
+                  examined: null,
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        },
+      };
+
+      const pgLocal = adapters(
+        {
+          ...env,
+          DELIVERY_LOCAL_DIR: dir,
+          DATABASE_URL: 'postgres://apple@127.0.0.1:5432/badbooth',
+        },
+        { pgPool: mockPool },
+      );
+
       globalThis.fetch = async () => {
         throw new Error('n8n offline');
       };
-      await local.logEvent({ event: 'session_created', status: 'created' });
+      await pgLocal.logEvent({
+        timestamp: '2026-11-26T04:14:53.136Z',
+        event: 'session_created',
+        status: 'created',
+        mode: 'camera',
+        sessionId: '398019298b1283634f85d5118d97e9e7',
+        expiresAt: '2026-11-27T04:14:53.136Z',
+      });
+      const insertCall = queries.find((q) => q.sql.includes('INSERT INTO activity_logs'));
+      assert.ok(insertCall);
+      assert.match(insertCall.sql, /ON CONFLICT/);
+      assert.deepEqual(insertCall.params, [
+        '2026-11-26T04:14:53.136Z',
+        'session_created',
+        'created',
+        'badbooth:camera',
+        '398019298b1283634f85d5118d97e9e7',
+        '',
+        '2026-11-27T04:14:53.136Z',
+        null,
+        null,
+      ]);
+
+      const listed = await pgLocal.readLogs({ event: 'session_created', limit: 10 });
+      assert.equal(listed.database, 'badbooth');
+      assert.equal(listed.table, 'public.activity_logs');
+      assert.equal(listed.total, 2);
+      assert.equal(listed.rows[0].timestamp, '2026-11-26T04:14:53.136Z');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -393,5 +472,106 @@ describe('local adapters and HTTP boundary', () => {
     assert.deepEqual(art.body, png);
     assert.equal(art.headers['content-type'], 'image/png');
     assert.match(art.headers['cache-control'], /no-store/);
+
+    assert.equal((await call(h, 'logs', { method: 'GET' })).statusCode, 503);
+
+    const logHandler = createHandler({
+      ...s.deps,
+      env: { ...s.deps.env, DATABASE_URL: 'postgres://apple@127.0.0.1:5432/badbooth' },
+      readLogs: async ({ event, limit }) => ({
+        database: 'badbooth',
+        table: 'public.activity_logs',
+        total: 1,
+        counts: { session_created: 1 },
+        rows: [{ id: '1', event: event || 'session_created', limit }],
+      }),
+    });
+    const logsRes = await call(logHandler, 'logs', {
+      method: 'GET',
+      url: '/logs?event=email_sent&limit=25',
+    });
+    assert.equal(logsRes.statusCode, 200);
+    const logsPayload = JSON.parse(logsRes.body);
+    assert.equal(logsPayload.database, 'badbooth');
+    assert.equal(logsPayload.rows[0].event, 'email_sent');
+    assert.equal(logsPayload.rows[0].limit, 25);
+
+    const badLogsRes = await call(logHandler, 'logs', {
+      method: 'GET',
+      url: '/logs?event=invalid_event',
+    });
+    assert.equal(badLogsRes.statusCode, 400);
+  });
+
+  it('supports Vercel cloud mode config, Upstash Redis rate limiting, and Resend email with PNG attachment', async () => {
+    const cloudEnv = {
+      VERCEL: '1',
+      DELIVERY_ENABLED: 'true',
+      DELIVERY_EMAIL_ENABLED: 'true',
+      DELIVERY_PRIVATE_STORE_CONFIRMED: 'true',
+      DELIVERY_CLEANUP_CONFIGURED: 'true',
+      DELIVERY_ORIGIN: 'https://badbooth.vercel.app',
+      DELIVERY_SIGNING_SECRET: 'b'.repeat(64),
+      CRON_SECRET: 'c'.repeat(32),
+      BLOB_READ_WRITE_TOKEN: 'vercel_blob_rw_fake',
+      UPSTASH_REDIS_REST_URL: 'https://upstash.example.test',
+      UPSTASH_REDIS_REST_TOKEN: 'upstash-token',
+      RESEND_API_KEY: 're_fake_key',
+      RESEND_FROM: 'badbooth <studio@badbooth.test>',
+      DATABASE_URL: 'postgres://user:pass@ep-cool.us-east-2.aws.neon.tech/neondb?sslmode=require',
+    };
+    const cfg = configuration(cloudEnv);
+    assert.equal(cfg.enabled, true);
+    assert.equal(cfg.localMode, false);
+    assert.equal(cfg.emailEnabled, true);
+    assert.equal(cfg.emailProvider, 'resend');
+    assert.equal(cfg.sqlLogEnabled, true);
+
+    assert.equal(
+      configuration({ ...cloudEnv, DELIVERY_PRIVATE_STORE_CONFIRMED: 'false' }).enabled,
+      false,
+    );
+    assert.equal(
+      configuration({
+        ...cloudEnv,
+        RESEND_API_KEY: '',
+        N8N_EMAIL_WEBHOOK_URL: 'http://localhost:5678/webhook/badbooth/send-email',
+        N8N_WEBHOOK_SECRET: 'w'.repeat(32),
+      }).emailEnabled,
+      false,
+    );
+
+    const cloud = adapters(cloudEnv);
+    const fetchCalls = [];
+    globalThis.fetch = async (url, init) => {
+      fetchCalls.push({ url, init });
+      if (url === cloudEnv.UPSTASH_REDIS_REST_URL) {
+        return new Response(JSON.stringify({ result: 1 }), { status: 200 });
+      }
+      if (url === 'https://api.resend.com/emails') {
+        return new Response(JSON.stringify({ id: 'email_123' }), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    };
+
+    assert.equal(await cloud.limit('upload-ip:abc', 5, 3600), true);
+    const redisBody = JSON.parse(fetchCalls[0].init.body);
+    assert.equal(redisBody[0], 'EVAL');
+    assert.match(redisBody[3], /^badbooth-delivery:/);
+
+    await cloud.sendEmail({
+      to: 'visitor@example.test',
+      url: 'https://badbooth.vercel.app/gallery#access=tok',
+      expiresAt: 1800086400000,
+      idempotencyKey: 'idem-cloud',
+      artwork: png,
+      filename: 'badbooth-strip.png',
+    });
+    assert.equal(fetchCalls[1].url, 'https://api.resend.com/emails');
+    assert.equal(fetchCalls[1].init.headers.Authorization, 'Bearer re_fake_key');
+    assert.equal(fetchCalls[1].init.headers['Idempotency-Key'], 'idem-cloud');
+    const resendPayload = JSON.parse(fetchCalls[1].init.body);
+    assert.equal(resendPayload.attachments[0].filename, 'badbooth-strip.png');
+    assert.equal(resendPayload.attachments[0].content, png.toString('base64'));
   });
 });

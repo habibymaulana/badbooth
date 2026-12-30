@@ -42,8 +42,10 @@ export async function shareFile(file, nav = navigator, download = downloadFile) 
 }
 
 export async function deliveryRequest(action, { token, body, headers = {}, signal } = {}) {
+  const baseAction = String(action).split('?')[0];
+  const method = baseAction === 'config' || baseAction === 'logs' ? 'GET' : 'POST';
   const response = await fetch(`/api/delivery/${action}`, {
-    method: action === 'config' ? 'GET' : 'POST',
+    method,
     headers: {
       ...headers,
       ...(token ? { Authorization: `Bearer ${token}` } : {}),

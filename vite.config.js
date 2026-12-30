@@ -14,7 +14,7 @@ function attachDeliveryMiddleware(middlewares, handler) {
     res.setHeader('Content-Type', 'application/json');
     res.setHeader('Cache-Control', 'no-store');
     if (req.method === 'GET' && /(?:^|\/)config(?:\?|$)/.test(req.url || '')) {
-      res.end(JSON.stringify({ enabled: false, emailEnabled: false }));
+      res.end(JSON.stringify({ enabled: false, emailEnabled: false, sqlLogEnabled: false }));
     } else {
       res.statusCode = 503;
       res.end(JSON.stringify({ error: 'Local private delivery is not configured.' }));

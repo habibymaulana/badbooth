@@ -6,7 +6,12 @@ import { Button } from './components';
 import { shareFile, deliveryRequest } from './delivery';
 
 function useConfiguration() {
-  const [config, setConfig] = useState({ enabled: false, emailEnabled: false, maxBytes: 0 });
+  const [config, setConfig] = useState({
+    enabled: false,
+    emailEnabled: false,
+    sqlLogEnabled: false,
+    maxBytes: 0,
+  });
   useEffect(() => {
     const controller = new AbortController();
     deliveryRequest('config', { signal: controller.signal })
@@ -15,6 +20,7 @@ function useConfiguration() {
         setConfig({
           enabled: c.enabled === true,
           emailEnabled: c.emailEnabled === true,
+          sqlLogEnabled: c.sqlLogEnabled === true,
           maxBytes: Number(c.maxBytes) || 0,
         }),
       )
@@ -25,6 +31,7 @@ function useConfiguration() {
 }
 
 export function PhotoDelivery({ file, disabled = false }) {
+  const isCloud = typeof location !== 'undefined' && location.protocol === 'https:';
   const config = useConfiguration();
   const lock = useRef(false);
   const [sharing, setSharing] = useState(false);
@@ -142,7 +149,11 @@ export function PhotoDelivery({ file, disabled = false }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, consent: true }),
       });
-      setStatus('Email accepted for delivery via n8n. Please check your inbox.');
+      setStatus(
+        isCloud
+          ? 'Email accepted for delivery. Please check your inbox.'
+          : 'Email accepted for delivery via n8n. Please check your inbox.',
+      );
     } catch (e) {
       setStatus(e.message);
     } finally {
@@ -161,19 +172,21 @@ export function PhotoDelivery({ file, disabled = false }) {
       </p>
       <details className="cloud-delivery">
         <summary>
-          Local link &amp; email delivery <span>{config.enabled ? 'Optional' : 'Unavailable'}</span>
+          {isCloud ? 'Private session delivery' : 'Local link & email delivery'}{' '}
+          <span>{config.enabled ? 'Optional' : 'Unavailable'}</span>
         </summary>
         {!config.enabled ? (
           <p>
-            Local links, QR codes, and n8n email delivery are not configured. Your artwork stays in
-            this browser; download or share the PNG above.
+            {isCloud
+              ? 'Private links, QR codes, and email delivery are not configured. Your artwork stays in this browser; download or share the PNG above.'
+              : 'Local links, QR codes, and n8n email delivery are not configured. Your artwork stays in this browser; download or share the PNG above.'}
           </p>
         ) : (
           <>
             <p>
-              Save only this finished strip in local session storage for 24 hours. Hourly n8n
-              cleanup deletes expired local files. Anyone on this machine with the link can view it.
-              Emailed copies stay in the recipient inbox.
+              {isCloud
+                ? 'Upload only this finished strip to private storage for 24 hours. Scheduled cleanup removes expired cloud files. Anyone with the link or QR can view it. Emailed copies stay in the recipient inbox.'
+                : 'Save only this finished strip in local session storage for 24 hours. Hourly n8n cleanup deletes expired local files. Anyone on this machine with the link can view it. Emailed copies stay in the recipient inbox.'}
             </p>
             {!session ? (
               <>
@@ -183,28 +196,43 @@ export function PhotoDelivery({ file, disabled = false }) {
                     checked={consent}
                     onChange={(e) => setConsent(e.target.checked)}
                   />
-                  I agree to save this finished PNG locally for 24-hour link and email delivery.
+                  {isCloud
+                    ? 'I agree to upload this finished PNG for private delivery.'
+                    : 'I agree to save this finished PNG locally for 24-hour link and email delivery.'}
                 </label>
                 <Button
                   secondary
                   onClick={upload}
                   disabled={!consent || busy || !file || (config.maxBytes > 0 && file.size > config.maxBytes)}
                 >
-                  {busy ? 'Creating local link…' : 'Create 24-hour local link'}
+                  {busy
+                    ? isCloud
+                      ? 'Creating private link…'
+                      : 'Creating local link…'
+                    : isCloud
+                      ? 'Create 24-hour private link'
+                      : 'Create 24-hour local link'}
                 </Button>
                 {file && config.maxBytes > 0 && file.size > config.maxBytes && (
-                  <p>Local delivery supports PNGs up to 3 MB. Your local download is unaffected.</p>
+                  <p>
+                    {isCloud ? 'Cloud' : 'Local'} delivery supports PNGs up to 3 MB. Your local
+                    download is unaffected.
+                  </p>
                 )}
               </>
             ) : expired ? (
-              <p role="status">This local session has expired. Download your PNG above to keep it.</p>
+              <p role="status">
+                {isCloud
+                  ? 'This private session has expired. Download your PNG above to keep it.'
+                  : 'This local session has expired. Download your PNG above to keep it.'}
+              </p>
             ) : (
               <div className="private-session">
                 {qr && (
                   <img
                     className="delivery-qr"
                     src={qr}
-                    alt="Scan to open this artwork’s local private session"
+                    alt="Scan to open this artwork’s private session"
                   />
                 )}
                 <a className="text-link" href={session.url} target="_blank" rel="noopener noreferrer">
@@ -248,11 +276,15 @@ export function PhotoDelivery({ file, disabled = false }) {
                       Send this PNG strip and private link to the address above.
                     </label>
                     <Button secondary type="submit" disabled={!emailConsent || busy}>
-                      {busy ? 'Sending via n8n…' : 'Email strip & link'}
+                      {busy
+                        ? isCloud
+                          ? 'Requesting delivery…'
+                          : 'Sending via n8n…'
+                        : 'Email strip & link'}
                     </Button>
                   </form>
                 ) : (
-                  <p>Email delivery is not configured. You can still use the local link or QR.</p>
+                  <p>Email delivery is not configured. You can still use the private link or QR.</p>
                 )}
               </div>
             )}
@@ -265,14 +297,26 @@ export function PhotoDelivery({ file, disabled = false }) {
       <p className="delivery-note">
         <ShieldCheck size={14} />{' '}
         {session
-          ? 'Saved locally only with your consent.'
-          : 'Your artwork stays in memory unless you choose local delivery.'}
+          ? isCloud
+            ? 'Private copy created only with your consent.'
+            : 'Saved locally only with your consent.'
+          : isCloud
+            ? 'Your artwork stays local unless you choose optional delivery.'
+            : 'Your artwork stays in memory unless you choose local delivery.'}
       </p>
+      {config.sqlLogEnabled && (
+        <p className="delivery-note">
+          <Link className="text-link" to="/logs">
+            View SQL activity logs
+          </Link>
+        </p>
+      )}
     </div>
   );
 }
 
 export function PrivateGallery() {
+  const isCloud = typeof location !== 'undefined' && location.protocol === 'https:';
   const [state, setState] = useState({ loading: true });
   const [url, setUrl] = useState('');
 
@@ -322,11 +366,15 @@ export function PrivateGallery() {
     <main id="main" className="page gallery-page">
       <div className="page-heading">
         <div>
-          <span className="eyebrow">LOCAL PRIVATE SESSION</span>
+          <span className="eyebrow">{isCloud ? 'PRIVATE SESSION' : 'LOCAL PRIVATE SESSION'}</span>
           <h1>
             A little bad. <span className="serif">All yours.</span>
           </h1>
-          <p>Temporary local session hosted by badbooth.</p>
+          <p>
+            {isCloud
+              ? 'Private 24-hour delivery hosted by badbooth.'
+              : 'Temporary local session hosted by badbooth.'}
+          </p>
         </div>
       </div>
       {state.loading ? (
@@ -344,8 +392,8 @@ export function PrivateGallery() {
         <div className="result-page gallery-layout">
           <div className="result-copy">
             <p>
-              Link expires {new Date(state.expiresAt).toLocaleString()}. Anyone on this local machine
-              with this link can view it. Save a copy before it expires.
+              Link expires {new Date(state.expiresAt).toLocaleString()}. Anyone with this link can
+              view it. Save a copy before it expires.
             </p>
             <a className="button" href={url} download="badbooth-private.png">
               Download PNG <Download size={18} />

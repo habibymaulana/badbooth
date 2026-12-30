@@ -3,6 +3,12 @@ import { inflateSync } from 'node:zlib';
 
 export const TTL = 24 * 60 * 60 * 1000;
 export const MAX_PNG = 3 * 1024 * 1024;
+export const ALLOWED_LOG_EVENTS = [
+  'session_created',
+  'email_sent',
+  'email_failed',
+  'cleanup_completed',
+];
 
 export class DeliveryError extends Error {
   constructor(status, message) {
@@ -15,16 +21,12 @@ const fail = (status, message) => {
   throw new DeliveryError(status, message);
 };
 
-function validWebhookUrl(raw) {
+function validWebhookUrl(raw, allowLocalHttp = false) {
   try {
     const u = new URL(raw);
-    if (
-      (u.protocol === 'https:' || u.protocol === 'http:') &&
-      !u.search &&
-      !u.hash &&
-      !u.username &&
-      !u.password
-    ) {
+    const allowedProtocol =
+      u.protocol === 'https:' || (allowLocalHttp && u.protocol === 'http:');
+    if (allowedProtocol && !u.search && !u.hash && !u.username && !u.password) {
       return u.href;
     }
   } catch {
@@ -33,11 +35,13 @@ function validWebhookUrl(raw) {
   return undefined;
 }
 
-function validLocalOrigin(raw) {
+function validOrigin(raw, allowLocalHttp) {
   try {
     const u = new URL(raw);
     const isLoopback =
-      u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost');
+      allowLocalHttp &&
+      u.protocol === 'http:' &&
+      (u.hostname === '127.0.0.1' || u.hostname === 'localhost');
     if (
       (isLoopback || u.protocol === 'https:') &&
       u.pathname === '/' &&
@@ -54,10 +58,11 @@ function validLocalOrigin(raw) {
   return undefined;
 }
 
-function buildAllowedOrigins(origin) {
+function buildAllowedOrigins(origin, allowLocalHttp) {
   if (!origin) return [];
-  const u = new URL(origin);
   const origins = [origin];
+  if (!allowLocalHttp) return origins;
+  const u = new URL(origin);
   if (u.protocol === 'http:' && u.hostname === '127.0.0.1') {
     origins.push(`http://localhost${u.port ? `:${u.port}` : ''}`);
   } else if (u.protocol === 'http:' && u.hostname === 'localhost') {
@@ -68,28 +73,53 @@ function buildAllowedOrigins(origin) {
 
 export function configuration(env) {
   const localMode = env.DELIVERY_LOCAL_MODE === 'true' && !env.VERCEL;
-  const origin = validLocalOrigin(env.DELIVERY_ORIGIN);
-  const allowedOrigins = buildAllowedOrigins(origin);
+  const origin = validOrigin(env.DELIVERY_ORIGIN, localMode);
+  const allowedOrigins = buildAllowedOrigins(origin, localMode);
+  const storageReady = localMode || !!(env.BLOB_READ_WRITE_TOKEN || env.BLOB_STORE_ID);
+  const redisUrl = env.UPSTASH_REDIS_REST_URL || env.KV_REST_API_URL;
+  const redisToken = env.UPSTASH_REDIS_REST_TOKEN || env.KV_REST_API_TOKEN;
+  const limitReady = localMode || !!(redisUrl && redisToken);
   const enabled =
     env.DELIVERY_ENABLED === 'true' &&
-    localMode &&
+    (localMode ||
+      (env.DELIVERY_PRIVATE_STORE_CONFIRMED === 'true' &&
+        env.DELIVERY_CLEANUP_CONFIGURED === 'true')) &&
     !!origin &&
     env.DELIVERY_SIGNING_SECRET?.length >= 64 &&
+    env.CRON_SECRET?.length >= 32 &&
+    storageReady &&
+    limitReady;
+  const cleanupReady =
+    (localMode ||
+      (env.DELIVERY_PRIVATE_STORE_CONFIRMED === 'true' &&
+        !!(env.BLOB_READ_WRITE_TOKEN || env.BLOB_STORE_ID))) &&
     env.CRON_SECRET?.length >= 32;
-  const cleanupReady = localMode && env.CRON_SECRET?.length >= 32;
   const n8nSecretReady =
     typeof env.N8N_WEBHOOK_SECRET === 'string' && env.N8N_WEBHOOK_SECRET.length >= 32;
-  const n8nEmailEnabled = !!(validWebhookUrl(env.N8N_EMAIL_WEBHOOK_URL) && n8nSecretReady);
-  const n8nLogEnabled = !!(validWebhookUrl(env.N8N_LOG_WEBHOOK_URL) && n8nSecretReady);
+  const n8nEmailEnabled = !!(
+    validWebhookUrl(env.N8N_EMAIL_WEBHOOK_URL, localMode) && n8nSecretReady
+  );
+  const resendEmailEnabled = !!(env.RESEND_API_KEY && env.RESEND_FROM);
+  const emailProvider = n8nEmailEnabled ? 'n8n' : resendEmailEnabled ? 'resend' : null;
+  const n8nLogEnabled = !!(
+    validWebhookUrl(env.N8N_LOG_WEBHOOK_URL, localMode) && n8nSecretReady
+  );
+  const sqlLogEnabled = !!(
+    env.DATABASE_URL_POOLED ||
+    env.DATABASE_URL ||
+    env.POSTGRES_URL ||
+    (localMode && env.PGDATABASE)
+  );
   return {
     enabled,
     localMode,
     origin,
     allowedOrigins,
     cleanupReady: !!cleanupReady,
-    emailEnabled: !!(enabled && env.DELIVERY_EMAIL_ENABLED === 'true' && n8nEmailEnabled),
-    emailProvider: n8nEmailEnabled ? 'n8n' : null,
+    emailEnabled: !!(enabled && env.DELIVERY_EMAIL_ENABLED === 'true' && emailProvider),
+    emailProvider,
     n8nLogEnabled,
+    sqlLogEnabled,
   };
 }
 
@@ -242,11 +272,19 @@ export function validatePNG(input) {
   return { width, height, data };
 }
 
-export function createDeliveryService({ env, store, limit, sendEmail, logEvent, now = Date.now }) {
+export function createDeliveryService({
+  env,
+  store,
+  limit,
+  sendEmail,
+  logEvent,
+  readLogs,
+  now = Date.now,
+}) {
   const config = configuration(env);
   const key = env.DELIVERY_SIGNING_SECRET;
   const ready = () => {
-    if (!config.enabled) fail(503, 'Local private delivery is not configured.');
+    if (!config.enabled) fail(503, 'Private delivery is not configured.');
   };
   const quota = async (name, identity, max, seconds) => {
     if (!(await limit(`${name}:${digest(identity, key)}`, max, seconds))) {
@@ -262,7 +300,9 @@ export function createDeliveryService({ env, store, limit, sendEmail, logEvent, 
     }
   };
   const resolveLinkOrigin = (requestOrigin) =>
-    requestOrigin && config.allowedOrigins.includes(requestOrigin) ? requestOrigin : config.origin;
+    config.localMode && requestOrigin && config.allowedOrigins.includes(requestOrigin)
+      ? requestOrigin
+      : config.origin;
 
   return {
     config,
@@ -272,7 +312,7 @@ export function createDeliveryService({ env, store, limit, sendEmail, logEvent, 
         fail(400, 'Explicit upload consent is required.');
       }
       await quota('upload-global', 'global', 100, 3600);
-      await quota('upload-ip', ip || 'local', 10, 3600);
+      await quota('upload-ip', ip || 'unknown', config.localMode ? 10 : 5, 3600);
       const image = validatePNG(bytes);
       const createdAt = now();
       const claims = {
@@ -286,7 +326,7 @@ export function createDeliveryService({ env, store, limit, sendEmail, logEvent, 
       await safeLog({
         event: 'session_created',
         sessionId: claims.id,
-        mode,
+        mode: `badbooth:${mode}`,
         status: 'created',
         expiresAt: new Date(claims.expiresAt).toISOString(),
         timestamp: new Date(createdAt).toISOString(),
@@ -313,16 +353,16 @@ export function createDeliveryService({ env, store, limit, sendEmail, logEvent, 
       if (consent !== true) fail(400, 'Explicit email consent is required.');
       const c = verifyCapability(token, 'email', key, now());
       const recipient = validateEmail(email);
-      await quota('email-global', 'global', 50, 3600);
-      await quota('email-ip', ip || 'local', 10, 3600);
-      await quota('email-session', c.id, 5, 86400);
-      await quota('email-recipient', recipient, 5, 86400);
       const artwork = await store.read(artworkPath(c));
       if (!artwork) fail(404, 'This private artwork is unavailable.');
       verifyCapability(token, 'email', key, now());
       if (c.expiresAt - now() < 60000) {
         fail(410, 'This session expires too soon to email. Please download the PNG.');
       }
+      await quota('email-global', 'global', 50, 3600);
+      await quota('email-ip', ip || 'unknown', 15, 3600);
+      await quota('email-session', c.id, 5, 86400);
+      await quota('email-recipient', recipient, 10, 86400);
       const url = galleryURL(resolveLinkOrigin(requestOrigin), c, key);
       const recipientDomain = recipient.split('@')[1] || '';
       const filename = `badbooth-${c.id.slice(0, 8)}.png`;
@@ -340,7 +380,7 @@ export function createDeliveryService({ env, store, limit, sendEmail, logEvent, 
         await safeLog({
           event: 'email_sent',
           sessionId: c.id,
-          mode: c.mode,
+          mode: `badbooth:${c.mode}`,
           status: 'sent',
           recipientDomain,
           expiresAt: new Date(c.expiresAt).toISOString(),
@@ -350,7 +390,7 @@ export function createDeliveryService({ env, store, limit, sendEmail, logEvent, 
         await safeLog({
           event: 'email_failed',
           sessionId: c.id,
-          mode: c.mode,
+          mode: `badbooth:${c.mode}`,
           status: 'failed',
           recipientDomain,
           expiresAt: new Date(c.expiresAt).toISOString(),
@@ -380,12 +420,25 @@ export function createDeliveryService({ env, store, limit, sendEmail, logEvent, 
       const result = { removed, examined, more: !!cursor };
       await safeLog({
         event: 'cleanup_completed',
+        mode: config.localMode ? 'badbooth:local' : 'badbooth:cloud',
         status: result.more ? 'partial' : 'ok',
         removed: result.removed,
         examined: result.examined,
         timestamp: new Date(now()).toISOString(),
       });
       return result;
+    },
+    async logs({ event, limit = 100 } = {}) {
+      if (!config.sqlLogEnabled || !readLogs) {
+        fail(503, 'SQL activity logging is not configured.');
+      }
+      const normalizedEvent = event && event !== 'all' ? String(event).trim() : null;
+      if (normalizedEvent && !ALLOWED_LOG_EVENTS.includes(normalizedEvent)) {
+        fail(400, 'Invalid activity event filter.');
+      }
+      const parsed = Number.parseInt(String(limit), 10);
+      const safeLimit = Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), 200) : 100;
+      return readLogs({ event: normalizedEvent, limit: safeLimit });
     },
   };
 }

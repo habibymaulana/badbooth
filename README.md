@@ -23,7 +23,7 @@ cd /Users/apple/Badbooth
 npm run dev:local
 ```
 
-This serves `badbooth.` on `http://127.0.0.1:5173` (binding `0.0.0.0:5173` so Docker n8n can reach `/api/delivery/cleanup` via `http://host.docker.internal:5173`), stores opt-in 24-hour session PNGs locally under `.local-delivery/`, and dispatches Gmail strip attachments + Google Sheets activity logs through n8n.
+This serves `badbooth.` on `http://127.0.0.1:5173` (binding `0.0.0.0:5173` so Docker n8n can reach `/api/delivery/cleanup` via `http://host.docker.internal:5173`), stores opt-in 24-hour session PNGs locally under `.local-delivery/`, logs activity events into local PostgreSQL (`badbooth.activity_logs`, viewable in browser at `/logs`), and dispatches Gmail strip attachments through n8n.
 
 ```sh
 npm run lint
@@ -60,7 +60,12 @@ Camera switching uses a browser facing-mode preference, and the actual reported 
 
 ## GitHub and Vercel readiness
 
-Create a GitHub repository named `badbooth` when ready. No Git history, staging, commit, push, or deployment has been performed. Import it into Vercel using the Vite preset, `npm run build`, output `dist`, and a current supported Node LTS. No environment variables or service credentials are required. The SPA rewrite configuration supports direct routes. Vercel provides HTTPS for camera access.
+Repository: `habibymaulana/badbooth` (`https://badbooth.vercel.app`). `api/delivery/[action].js` and `vercel.json` support both browser-only mode (features default off when unconfigured) and full opt-in cloud delivery matching `like-a-booth`:
+
+- Copy env keys from `delivery.env.example` into Vercel Project Settings (Production): `DELIVERY_ORIGIN=https://badbooth.vercel.app`, `DELIVERY_SIGNING_SECRET` (64+ chars), `CRON_SECRET` (32+ chars), private Vercel Blob (`BLOB_READ_WRITE_TOKEN` or `BLOB_STORE_ID`), Upstash Redis (`UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`), `DELIVERY_PRIVATE_STORE_CONFIRMED=true`, `DELIVERY_CLEANUP_CONFIGURED=true`, `DELIVERY_ENABLED=true`.
+- For email delivery on Vercel, configure either a public HTTPS n8n webhook (`N8N_EMAIL_WEBHOOK_URL`, `N8N_WEBHOOK_SECRET`) or `RESEND_API_KEY` + `RESEND_FROM`, and set `DELIVERY_EMAIL_ENABLED=true`.
+- For `/logs` SQL telemetry on Vercel, attach a cloud PostgreSQL database (`DATABASE_URL` or `DATABASE_URL_POOLED`) and initialize `server/schema.sql`.
+- Optional scheduled cleanup config is in `vercel.delivery.example.json`.
 
 ## Manual hardware review
 

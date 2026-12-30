@@ -39,8 +39,21 @@ export function createHandler(deps) {
         return json(res, 200, {
           enabled: service.config.enabled,
           emailEnabled: service.config.emailEnabled,
+          sqlLogEnabled: service.config.sqlLogEnabled,
           maxBytes: MAX_PNG,
         });
+      }
+      if (action === 'logs') {
+        if (req.method !== 'GET') throw new DeliveryError(405, 'Method not allowed.');
+        const params = new URL(req.url || '/logs', 'http://127.0.0.1').searchParams;
+        return json(
+          res,
+          200,
+          await service.logs({
+            event: params.get('event') || undefined,
+            limit: params.get('limit') || undefined,
+          }),
+        );
       }
       if (action === 'cleanup') {
         if (!service.config.cleanupReady) {
@@ -57,7 +70,7 @@ export function createHandler(deps) {
         return json(res, 200, await service.cleanup());
       }
       if (!service.config.enabled) {
-        throw new DeliveryError(503, 'Local private delivery is not configured.');
+        throw new DeliveryError(503, 'Private delivery is not configured.');
       }
       if (req.method !== 'POST') throw new DeliveryError(405, 'Method not allowed.');
       const requestOrigin = req.headers.origin;
@@ -65,7 +78,10 @@ export function createHandler(deps) {
         throw new DeliveryError(403, 'Same-origin requests required.');
       }
       const token = (req.headers.authorization || '').replace(/^Bearer /, '');
-      const ip = req.socket?.remoteAddress || '127.0.0.1';
+      // Vercel sets x-real-ip; loopback sockets use remoteAddress locally.
+      const ip = service.config.localMode
+        ? req.socket?.remoteAddress || '127.0.0.1'
+        : req.headers['x-real-ip'] || 'unknown';
       if (action === 'session') {
         if (
           req.headers['content-type'] !== 'application/octet-stream' ||

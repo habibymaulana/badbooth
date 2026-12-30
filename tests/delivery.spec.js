@@ -235,6 +235,59 @@ test('local delivery flow: QR, private gallery, n8n email mock, expiry, and clea
     await handler(cleanupReq, cleanupRes);
     expect(cleanupRes.statusCode).toBe(200);
     expect(files.size).toBe(0);
+
+    const logsContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    await logsContext.route('**/api/delivery/logs*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          database: 'badbooth',
+          table: 'public.activity_logs',
+          total: 2,
+          counts: { session_created: 1, email_sent: 1, email_failed: 0, cleanup_completed: 0 },
+          rows: [
+            {
+              id: '2',
+              timestamp: '2026-12-10T04:18:43.828Z',
+              event: 'email_sent',
+              status: 'sent',
+              mode: 'badbooth:camera',
+              session_id: '77e7043fd179d2def75bb640ba863179',
+              recipient_domain: 'gmail.com',
+              expires_at: '2026-12-11T04:18:05.546Z',
+              removed: null,
+              examined: null,
+            },
+            {
+              id: '1',
+              timestamp: '2026-11-26T04:14:53.136Z',
+              event: 'session_created',
+              status: 'created',
+              mode: 'badbooth:camera',
+              session_id: '398019298b1283634f85d5118d97e9e7',
+              recipient_domain: '',
+              expires_at: '2026-11-27T04:14:53.136Z',
+              removed: null,
+              examined: null,
+            },
+          ],
+        }),
+      });
+    });
+    const logsPage = await logsContext.newPage();
+    logsPage.on('pageerror', (e) => errors.push(e.message));
+    await logsPage.goto(`${origin}/logs`);
+    await expect(logsPage.getByRole('heading', { name: 'Activity logs.' })).toBeVisible();
+    await expect(logsPage.getByText('398019298b1283634f85d5118d97e9e7')).toBeVisible();
+    for (const width of [1440, 768, 390, 320]) {
+      await logsPage.setViewportSize({ width, height: 1000 });
+      await expect
+        .poll(() => logsPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+        .toBe(true);
+    }
+    await logsContext.close();
+
     expect(errors).toEqual([]);
     await secondContext.close();
   } finally {

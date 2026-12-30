@@ -1,6 +1,6 @@
 {
   "name": "Automate Badbooth delivery, cleanup, and logging",
-  "description": "Unified local-only automation for badbooth.: sends Gmail emails with attached PNG photostrips and 24-hour local gallery links, logs non-PII events to Google Sheets, cleans up expired local files hourly, and emails workflow failure alerts.",
+  "description": "Unified local-only automation for badbooth.: sends Gmail emails with attached PNG photostrips and 24-hour local gallery links, logs non-PII events to local PostgreSQL, cleans up expired local files hourly, and emails workflow failure alerts.",
   "nodes": [
     {
       "id": "a1b2c3d4-1001-4000-8000-000000000001",
@@ -311,7 +311,7 @@
             {
               "id": "badbooth-log-res",
               "name": "result",
-              "value": "={{ (() => {\n  const raw = $(\"Webhook: activity-log\").item.json.body ?? $(\"Webhook: activity-log\").item.json ?? {};\n  const body = typeof raw === \"object\" && raw !== null ? raw : {};\n  const errors = [];\n  const ALLOWED_EVENTS = [\"session_created\", \"email_sent\", \"email_failed\", \"cleanup_completed\"];\n  const REQUIRED_SCHEMA = {\n    type: \"object\",\n    properties: {\n      event: { type: \"string\", enum: ALLOWED_EVENTS, description: \"Lifecycle event name\" },\n      status: { type: \"string\", minLength: 1, description: \"Event outcome status\" },\n      mode: { type: \"string\", description: \"Session mode\" },\n      sessionId: { type: \"string\", description: \"Session identifier\" },\n      recipientDomain: { type: \"string\", description: \"Email recipient domain only (no PII)\" },\n      expiresAt: { type: \"string\", description: \"ISO expiration timestamp\" },\n      removed: { type: \"number\", description: \"Removed local file count on cleanup\" },\n      examined: { type: \"number\", description: \"Examined local file count on cleanup\" },\n      timestamp: { type: \"string\", description: \"Event ISO timestamp\" }\n    },\n    required: [\"event\", \"status\"]\n  };\n  if (typeof body.event !== \"string\" || ALLOWED_EVENTS.indexOf(body.event) === -1) {\n    errors.push({ p: \"event\", m: \"Must be one of: \" + ALLOWED_EVENTS.join(\", \"), d: \"Lifecycle event name\" });\n  }\n  if (typeof body.status !== \"string\" || body.status.trim().length < 1) {\n    errors.push({ p: \"status\", m: \"Expected non-empty status string\", d: \"Event outcome status\" });\n  }\n  if (errors.length === 0) {\n    const rawMode = typeof body.mode === \"string\" && body.mode.trim() ? body.mode.trim() : \"local\";\n    return {\n      valid: true,\n      validationError: null,\n      normalized: {\n        timestamp: typeof body.timestamp === \"string\" && body.timestamp ? body.timestamp : $now.toISO(),\n        event: body.event,\n        status: body.status.trim(),\n        mode: rawMode.startsWith(\"badbooth:\") ? rawMode : \"badbooth:\" + rawMode,\n        session_id: typeof body.sessionId === \"string\" ? body.sessionId : (typeof body.session_id === \"string\" ? body.session_id : \"\"),\n        recipient_domain: typeof body.recipientDomain === \"string\" ? body.recipientDomain : (typeof body.recipient_domain === \"string\" ? body.recipient_domain : \"\"),\n        expires_at: typeof body.expiresAt === \"string\" ? body.expiresAt : (typeof body.expires_at === \"string\" ? body.expires_at : \"\"),\n        removed: typeof body.removed === \"number\" ? body.removed : \"\",\n        examined: typeof body.examined === \"number\" ? body.examined : \"\"\n      }\n    };\n  }\n  const lines = errors.map(function (e) { return \"• \" + e.p + \": \" + e.m + (e.d ? \" - \" + e.d : \"\"); });\n  const details = {};\n  for (let i = 0; i < errors.length; i++) {\n    if (!(errors[i].p in details)) details[errors[i].p] = errors[i].m;\n  }\n  return {\n    valid: false,\n    validationError: \"Validation failed (\" + errors.length + \" issue\" + (errors.length > 1 ? \"s\" : \"\") + \"):\\n\" + lines.join(\"\\n\"),\n    details: details,\n    requiredSchema: REQUIRED_SCHEMA\n  };\n})() }}",
+              "value": "={{ (() => {\n  const raw = $(\"Webhook: activity-log\").item.json.body ?? $(\"Webhook: activity-log\").item.json ?? {};\n  const body = typeof raw === \"object\" && raw !== null ? raw : {};\n  const errors = [];\n  const ALLOWED_EVENTS = [\"session_created\", \"email_sent\", \"email_failed\", \"cleanup_completed\"];\n  const REQUIRED_SCHEMA = {\n    type: \"object\",\n    properties: {\n      event: { type: \"string\", enum: ALLOWED_EVENTS, description: \"Lifecycle event name\" },\n      status: { type: \"string\", minLength: 1, description: \"Event outcome status\" },\n      mode: { type: \"string\", description: \"Session mode\" },\n      sessionId: { type: \"string\", description: \"Session identifier\" },\n      recipientDomain: { type: \"string\", description: \"Email recipient domain only (no PII)\" },\n      expiresAt: { type: \"string\", description: \"ISO expiration timestamp\" },\n      removed: { type: \"number\", description: \"Removed local file count on cleanup\" },\n      examined: { type: \"number\", description: \"Examined local file count on cleanup\" },\n      timestamp: { type: \"string\", description: \"Event ISO timestamp\" }\n    },\n    required: [\"event\", \"status\"]\n  };\n  if (typeof body.event !== \"string\" || ALLOWED_EVENTS.indexOf(body.event) === -1) {\n    errors.push({ p: \"event\", m: \"Must be one of: \" + ALLOWED_EVENTS.join(\", \"), d: \"Lifecycle event name\" });\n  }\n  if (typeof body.status !== \"string\" || body.status.trim().length < 1) {\n    errors.push({ p: \"status\", m: \"Expected non-empty status string\", d: \"Event outcome status\" });\n  }\n  if (errors.length === 0) {\n    const rawMode = typeof body.mode === \"string\" && body.mode.trim() ? body.mode.trim() : \"local\";\n    return {\n      valid: true,\n      validationError: null,\n      normalized: {\n        timestamp: typeof body.timestamp === \"string\" && body.timestamp ? body.timestamp : $now.toISO(),\n        event: body.event,\n        status: body.status.trim(),\n        mode: rawMode.startsWith(\"badbooth:\") ? rawMode : \"badbooth:\" + rawMode,\n        session_id: typeof body.sessionId === \"string\" ? body.sessionId : (typeof body.session_id === \"string\" ? body.session_id : \"\"),\n        recipient_domain: typeof body.recipientDomain === \"string\" ? body.recipientDomain : (typeof body.recipient_domain === \"string\" ? body.recipient_domain : \"\"),\n        expires_at: typeof body.expiresAt === \"string\" ? body.expiresAt : (typeof body.expires_at === \"string\" ? body.expires_at : \"\"),\n        removed: typeof body.removed === \"number\" ? body.removed : null,\n        examined: typeof body.examined === \"number\" ? body.examined : null\n      }\n    };\n  }\n  const lines = errors.map(function (e) { return \"• \" + e.p + \": \" + e.m + (e.d ? \" - \" + e.d : \"\"); });\n  const details = {};\n  for (let i = 0; i < errors.length; i++) {\n    if (!(errors[i].p in details)) details[errors[i].p] = errors[i].m;\n  }\n  return {\n    valid: false,\n    validationError: \"Validation failed (\" + errors.length + \" issue\" + (errors.length > 1 ? \"s\" : \"\") + \"):\\n\" + lines.join(\"\\n\"),\n    details: details,\n    requiredSchema: REQUIRED_SCHEMA\n  };\n})() }}",
               "type": "object"
             }
           ]
@@ -355,131 +355,20 @@
     },
     {
       "id": "a1b2c3d4-2004-4000-8000-000000000014",
-      "name": "Append Activity Row",
-      "type": "n8n-nodes-base.googleSheets",
-      "typeVersion": 4.7,
+      "name": "Insert Activity Row",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "alwaysOutputData": true,
       "position": [
         672,
         608
       ],
       "parameters": {
-        "resource": "sheet",
-        "operation": "append",
-        "authentication": "oAuth2",
-        "documentId": {
-          "__rl": true,
-          "mode": "list",
-          "value": "1PmNabyZTsAsen7zGCVrh7T-gHTSuElc9OznCnrMzbAY",
-          "cachedResultName": "Logs",
-          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1PmNabyZTsAsen7zGCVrh7T-gHTSuElc9OznCnrMzbAY/edit?usp=drivesdk"
-        },
-        "sheetName": {
-          "__rl": true,
-          "mode": "list",
-          "value": "gid=0",
-          "cachedResultName": "Sheet1",
-          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1PmNabyZTsAsen7zGCVrh7T-gHTSuElc9OznCnrMzbAY/edit#gid=0"
-        },
-        "columns": {
-          "mappingMode": "defineBelow",
-          "value": {
-            "timestamp": "={{ $(\"Validate Log Payload\").item.json.result.normalized.timestamp }}",
-            "event": "={{ $(\"Validate Log Payload\").item.json.result.normalized.event }}",
-            "status": "={{ $(\"Validate Log Payload\").item.json.result.normalized.status }}",
-            "mode": "={{ $(\"Validate Log Payload\").item.json.result.normalized.mode }}",
-            "session_id": "={{ $(\"Validate Log Payload\").item.json.result.normalized.session_id }}",
-            "recipient_domain": "={{ $(\"Validate Log Payload\").item.json.result.normalized.recipient_domain }}",
-            "expires_at": "={{ $(\"Validate Log Payload\").item.json.result.normalized.expires_at }}",
-            "removed": "={{ $(\"Validate Log Payload\").item.json.result.normalized.removed }}",
-            "examined": "={{ $(\"Validate Log Payload\").item.json.result.normalized.examined }}"
-          },
-          "schema": [
-            {
-              "id": "timestamp",
-              "displayName": "timestamp",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": false
-            },
-            {
-              "id": "event",
-              "displayName": "event",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": false
-            },
-            {
-              "id": "status",
-              "displayName": "status",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": false
-            },
-            {
-              "id": "mode",
-              "displayName": "mode",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": false
-            },
-            {
-              "id": "session_id",
-              "displayName": "session_id",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": false
-            },
-            {
-              "id": "recipient_domain",
-              "displayName": "recipient_domain",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": false
-            },
-            {
-              "id": "expires_at",
-              "displayName": "expires_at",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": false
-            },
-            {
-              "id": "removed",
-              "displayName": "removed",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": false
-            },
-            {
-              "id": "examined",
-              "displayName": "examined",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "type": "string",
-              "canBeUsedToMatch": false
-            }
-          ]
-        },
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "INSERT INTO activity_logs (\n  \"timestamp\",\n  event,\n  status,\n  mode,\n  session_id,\n  recipient_domain,\n  expires_at,\n  removed,\n  examined\n)\nVALUES (\n  $1::timestamptz,\n  $2,\n  $3,\n  $4,\n  $5,\n  $6,\n  $7::timestamptz,\n  $8::integer,\n  $9::integer\n)\nON CONFLICT (\"timestamp\", event, COALESCE(session_id, '')) DO NOTHING\nRETURNING id, \"timestamp\", event, status, mode, session_id, recipient_domain, expires_at, removed, examined;",
         "options": {
-          "cellFormat": "USER_ENTERED",
-          "useAppend": true
+          "queryReplacement": "={{ [\n  $(\"Validate Log Payload\").item.json.result.normalized.timestamp,\n  $(\"Validate Log Payload\").item.json.result.normalized.event,\n  $(\"Validate Log Payload\").item.json.result.normalized.status,\n  $(\"Validate Log Payload\").item.json.result.normalized.mode,\n  $(\"Validate Log Payload\").item.json.result.normalized.session_id || null,\n  $(\"Validate Log Payload\").item.json.result.normalized.recipient_domain || null,\n  $(\"Validate Log Payload\").item.json.result.normalized.expires_at || null,\n  typeof $(\"Validate Log Payload\").item.json.result.normalized.removed === \"number\" ? $(\"Validate Log Payload\").item.json.result.normalized.removed : null,\n  typeof $(\"Validate Log Payload\").item.json.result.normalized.examined === \"number\" ? $(\"Validate Log Payload\").item.json.result.normalized.examined : null\n] }}"
         }
       },
       "onError": "continueErrorOutput",
@@ -498,7 +387,7 @@
       ],
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ { \"status\": \"logged\", \"event\": $(\"Validate Log Payload\").item.json.result.normalized.event } }}",
+        "responseBody": "={{ { \"status\": \"logged\", \"storage\": \"postgres\", \"event\": $(\"Validate Log Payload\").item.json.result.normalized.event } }}",
         "options": {
           "responseCode": 200,
           "responseHeaders": {
@@ -527,7 +416,7 @@
       ],
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ { \"error\": \"upstream_error\", \"message\": \"Failed to append activity log to Google Sheets.\" } }}",
+        "responseBody": "={{ { \"error\": \"upstream_error\", \"message\": \"Failed to insert activity log into PostgreSQL.\" } }}",
         "options": {
           "responseCode": 502,
           "responseHeaders": {
@@ -864,7 +753,7 @@
       "main": [
         [
           {
-            "node": "Append Activity Row",
+            "node": "Insert Activity Row",
             "type": "main",
             "index": 0
           }
@@ -878,7 +767,7 @@
         ]
       ]
     },
-    "Append Activity Row": {
+    "Insert Activity Row": {
       "main": [
         [
           {
@@ -967,7 +856,7 @@
     },
     {
       "id": "b1000002-0000-4000-8000-000000000002",
-      "name": "Activity validation & Sheets log",
+      "name": "Activity validation & PostgreSQL log",
       "nodeIds": [
         "a1b2c3d4-2002-4000-8000-000000000012",
         "a1b2c3d4-2003-4000-8000-000000000013",
@@ -976,7 +865,7 @@
         "a1b2c3d4-2005-4000-8000-000000000015",
         "a1b2c3d4-2006-4000-8000-000000000016"
       ],
-      "description": "Validates non-PII delivery events, appends row to Google Sheets, and returns 200/400/502."
+      "description": "Validates non-PII delivery events, inserts row into PostgreSQL activity_logs, and returns 200/400/502."
     },
     {
       "id": "b1000003-0000-4000-8000-000000000003",
