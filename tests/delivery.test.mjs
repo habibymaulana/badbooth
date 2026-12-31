@@ -573,5 +573,56 @@ describe('local adapters and HTTP boundary', () => {
     const resendPayload = JSON.parse(fetchCalls[1].init.body);
     assert.equal(resendPayload.attachments[0].filename, 'badbooth-strip.png');
     assert.equal(resendPayload.attachments[0].content, png.toString('base64'));
+
+    const pgOnlyCfg = configuration({
+      ...cloudEnv,
+      UPSTASH_REDIS_REST_URL: '',
+      UPSTASH_REDIS_REST_TOKEN: '',
+    });
+    assert.equal(pgOnlyCfg.enabled, true);
+    assert.equal(pgOnlyCfg.sqlLogEnabled, true);
+    assert.equal(
+      configuration({
+        ...cloudEnv,
+        UPSTASH_REDIS_REST_URL: '',
+        UPSTASH_REDIS_REST_TOKEN: '',
+        DATABASE_URL: '',
+      }).enabled,
+      false,
+    );
+
+    const pgQueries = [];
+    const pgAdapters = adapters(
+      {
+        ...cloudEnv,
+        UPSTASH_REDIS_REST_URL: '',
+        UPSTASH_REDIS_REST_TOKEN: '',
+      },
+      {
+        pgPool: {
+          async query(sql, params) {
+            pgQueries.push({ sql, params });
+            if (sql.includes('INSERT INTO delivery_rate_limits')) {
+              return { rows: [{ hits: 2 }] };
+            }
+            return { rows: [] };
+          },
+        },
+      },
+    );
+    assert.equal(await pgAdapters.limit('upload-ip:pg', 5, 3600), true);
+    assert.equal(await pgAdapters.limit('upload-ip:pg', 1, 3600), false);
+    assert.match(pgQueries[1].params[0], /^badbooth-delivery:/);
+    await pgAdapters.logEvent({
+      event: 'cleanup_completed',
+      mode: 'badbooth:cloud',
+      status: 'ok',
+      removed: 1,
+      examined: 2,
+    });
+    assert.equal(
+      pgQueries.some((q) => q.sql.includes('DELETE FROM delivery_rate_limits')),
+      true,
+    );
   });
 });

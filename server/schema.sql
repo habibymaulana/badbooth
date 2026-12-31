@@ -18,6 +18,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS activity_logs_dedup_idx
 CREATE INDEX IF NOT EXISTS activity_logs_timestamp_idx
   ON activity_logs ("timestamp" DESC);
 
+CREATE TABLE IF NOT EXISTS delivery_rate_limits (
+  bucket_key TEXT PRIMARY KEY,
+  hits INTEGER NOT NULL,
+  reset_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS delivery_rate_limits_reset_idx
+  ON delivery_rate_limits (reset_at);
+
 INSERT INTO activity_logs (
   "timestamp", event, status, mode, session_id, recipient_domain, expires_at, removed, examined
 )

@@ -1,5 +1,6 @@
 node_modules/
 dist/
+.vercel/
 .env*
 !.env.example
 !delivery.local.env.example
@@ -7,3 +8,4 @@ dist/
 .DS_Store
 playwright-report/
 test-results/
+.vercel

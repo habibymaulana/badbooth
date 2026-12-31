@@ -78,7 +78,13 @@ export function configuration(env) {
   const storageReady = localMode || !!(env.BLOB_READ_WRITE_TOKEN || env.BLOB_STORE_ID);
   const redisUrl = env.UPSTASH_REDIS_REST_URL || env.KV_REST_API_URL;
   const redisToken = env.UPSTASH_REDIS_REST_TOKEN || env.KV_REST_API_TOKEN;
-  const limitReady = localMode || !!(redisUrl && redisToken);
+  const sqlLogEnabled = !!(
+    env.DATABASE_URL_POOLED ||
+    env.DATABASE_URL ||
+    env.POSTGRES_URL ||
+    (localMode && env.PGDATABASE)
+  );
+  const limitReady = localMode || !!(redisUrl && redisToken) || sqlLogEnabled;
   const enabled =
     env.DELIVERY_ENABLED === 'true' &&
     (localMode ||
@@ -103,12 +109,6 @@ export function configuration(env) {
   const emailProvider = n8nEmailEnabled ? 'n8n' : resendEmailEnabled ? 'resend' : null;
   const n8nLogEnabled = !!(
     validWebhookUrl(env.N8N_LOG_WEBHOOK_URL, localMode) && n8nSecretReady
-  );
-  const sqlLogEnabled = !!(
-    env.DATABASE_URL_POOLED ||
-    env.DATABASE_URL ||
-    env.POSTGRES_URL ||
-    (localMode && env.PGDATABASE)
   );
   return {
     enabled,

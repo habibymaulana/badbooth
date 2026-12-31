@@ -22,6 +22,28 @@ CREATE UNIQUE INDEX IF NOT EXISTS activity_logs_dedup_idx
   ON activity_logs ("timestamp", event, COALESCE(session_id, ''));
 CREATE INDEX IF NOT EXISTS activity_logs_timestamp_idx
   ON activity_logs ("timestamp" DESC);
+CREATE TABLE IF NOT EXISTS delivery_rate_limits (
+  bucket_key TEXT PRIMARY KEY,
+  hits INTEGER NOT NULL,
+  reset_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS delivery_rate_limits_reset_idx
+  ON delivery_rate_limits (reset_at);
+`;
+
+const CHECK_RATE_LIMIT_SQL = `
+INSERT INTO delivery_rate_limits (bucket_key, hits, reset_at)
+VALUES ($1, 1, NOW() + ($2::integer * INTERVAL '1 second'))
+ON CONFLICT (bucket_key) DO UPDATE
+SET hits = CASE
+      WHEN delivery_rate_limits.reset_at <= NOW() THEN 1
+      ELSE delivery_rate_limits.hits + 1
+    END,
+    reset_at = CASE
+      WHEN delivery_rate_limits.reset_at <= NOW() THEN NOW() + ($2::integer * INTERVAL '1 second')
+      ELSE delivery_rate_limits.reset_at
+    END
+RETURNING hits
 `;
 
 const INSERT_LOG_SQL = `
@@ -180,7 +202,7 @@ export function createPostgresLogStore(env, customPool) {
         ? {
             connectionString,
             max: 5,
-            connectionTimeoutMillis: 4000,
+            connectionTimeoutMillis: 8000,
             idleTimeoutMillis: 10000,
           }
         : {
@@ -190,7 +212,7 @@ export function createPostgresLogStore(env, customPool) {
             user: env.PGUSER || 'apple',
             password: env.PGPASSWORD || undefined,
             max: 5,
-            connectionTimeoutMillis: 4000,
+            connectionTimeoutMillis: 8000,
             idleTimeoutMillis: 10000,
           },
     );
@@ -271,6 +293,23 @@ export function createPostgresLogStore(env, customPool) {
           examined: r.examined ?? null,
         })),
       };
+    },
+    async checkRateLimit(key, max, seconds) {
+      await ensureSchema();
+      const windowSeconds = Math.max(1, Math.trunc(Number(seconds) || 60));
+      const result = await pool.query(CHECK_RATE_LIMIT_SQL, [
+        `badbooth-delivery:${key}`,
+        windowSeconds,
+      ]);
+      const hits = Number(result.rows[0]?.hits);
+      if (!Number.isInteger(hits) || hits < 1) {
+        throw Error('Invalid Postgres rate limit response');
+      }
+      return hits <= max;
+    },
+    async pruneRateLimits() {
+      await ensureSchema();
+      await pool.query('DELETE FROM delivery_rate_limits WHERE reset_at <= NOW()');
     },
   };
 }
@@ -400,30 +439,35 @@ export function adapters(env, { pgPool } = {}) {
 
   const redisUrl = env.UPSTASH_REDIS_REST_URL || env.KV_REST_API_URL;
   const redisToken = env.UPSTASH_REDIS_REST_TOKEN || env.KV_REST_API_TOKEN;
+  const pgLogs = createPostgresLogStore(env, pgPool);
   const limit = localMode
     ? localRateLimiter()
-    : async (key, max, seconds) => {
-        // Atomic increment + expiry shared across Vercel Functions. Fail closed on outage.
-        const script =
-          "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n";
-        const response = await fetch(redisUrl, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${redisToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(['EVAL', script, 1, `badbooth-delivery:${key}`, seconds]),
-          signal: AbortSignal.timeout(5000),
-        });
-        if (!response.ok) throw Error(`Rate limit service unavailable (${response.status})`);
-        const data = await response.json();
-        if (data.error || !Number.isInteger(data.result)) {
-          throw Error(`Invalid rate limit response (${data.error || 'bad_result'})`);
+    : redisUrl && redisToken
+      ? async (key, max, seconds) => {
+          // Atomic increment + expiry shared across Vercel Functions. Fail closed on outage.
+          const script =
+            "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n";
+          const response = await fetch(redisUrl, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${redisToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(['EVAL', script, 1, `badbooth-delivery:${key}`, seconds]),
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!response.ok) throw Error(`Rate limit service unavailable (${response.status})`);
+          const data = await response.json();
+          if (data.error || !Number.isInteger(data.result)) {
+            throw Error(`Invalid rate limit response (${data.error || 'bad_result'})`);
+          }
+          return data.result <= max;
         }
-        return data.result <= max;
-      };
-
-  const pgLogs = createPostgresLogStore(env, pgPool);
+      : pgLogs
+        ? (key, max, seconds) => pgLogs.checkRateLimit(key, max, seconds)
+        : async () => {
+            throw Error('Rate limit store is not configured');
+          };
 
   return {
     store,
@@ -441,6 +485,9 @@ export function adapters(env, { pgPool } = {}) {
       if (pgLogs) {
         try {
           await pgLogs.insert(entry);
+          if (entry?.event === 'cleanup_completed') {
+            await pgLogs.pruneRateLimits();
+          }
         } catch {
           /* SQL telemetry must not block delivery. */
         }

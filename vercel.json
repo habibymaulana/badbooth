@@ -19,5 +19,12 @@
         { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
       ]
     }
-  ]
+  ],
+  "schedules": {
+    "delivery-cleanup": {
+      "schedule": "0 * * * *",
+      "path": "/api/delivery/cleanup",
+      "requestMethod": "GET"
+    }
+  }
 }
